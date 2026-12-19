@@ -1752,7 +1752,7 @@ body {
             <div class="field" id="nameField" style="display:none">
                 <label>Твоё имя или никнейм</label>
                 <input id="authName" type="text"
-                    placeholder="Например, Алекс">
+                    placeholder="Введи никнейм">
             </div>
 
             <div class="field">
@@ -1774,11 +1774,6 @@ body {
             </button>
 
         </form>
-
-        <p class="auth-note">
-            Демонстрационная версия. Не используй настоящий пароль
-            или личную почту: пока здесь нет защищённого сервера.
-        </p>
 
     </div>
 </section>
@@ -2180,7 +2175,7 @@ async function submitAuth(event) {
                 password,
                 options: {
                     data: { display_name: name },
-                    emailRedirectTo: "http://127.0.0.1:5500"
+                    emailRedirectTo: "https://weksurk.github.io/casper/"
                 }
             });
 
