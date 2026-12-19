@@ -1726,6 +1726,10 @@ body {
     box-shadow: 0 0 8px #D3262660;
 }
 
+/* Админские элементы остаются скрытыми, пока серверная проверка не подтвердила права.
+   Это также перекрывает мобильные правила #bottomNav > span { display:flex!important }. */
+#adminNav[hidden], #adminPage[hidden] { display: none !important; }
+
 /* CASPER: дополнительные элементы модерации и админки — существующий дизайн не меняем */
 .casper-admin-page{display:none}.casper-admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}.casper-admin-tabs button,.casper-admin-action{padding:9px 13px;border:1px solid #67444f;border-radius:9px;background:#291d22;color:#e8cfd5}.casper-admin-tabs button.active{background:#54333e;color:#fff}.casper-admin-panel{display:none}.casper-admin-panel.active{display:block}.casper-admin-card{padding:15px;margin:10px 0;background:#241a1e;border:1px solid #493139;border-radius:12px}.casper-admin-card small{color:#bdabb1}.casper-admin-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.casper-admin-card button{margin:5px 5px 0 0}.casper-report-button{display:block;margin:6px 0 0 auto;padding:4px 8px;border:1px solid #67444f;border-radius:7px;background:transparent;color:#d7b0b9;font-size:11px}.casper-notice{padding:12px;margin:8px 0;border:1px solid #493139;border-radius:10px;background:#241a1e}.casper-notice.unread{border-color:#a96778}.casper-modal-field{width:100%;margin:8px 0;padding:10px;background:#191216;color:#f4edef;border:1px solid #523a43;border-radius:9px}
 
@@ -1978,7 +1982,7 @@ body {
     </section>
 
     <!-- АДМИН-ПАНЕЛЬ: показывается только после серверной проверки роли -->
-    <section class="page casper-admin-page" id="adminPage">
+    <section class="page casper-admin-page" id="adminPage" hidden>
         <h1>Панель администратора</h1>
         <p class="subtitle">Управление CASPER и рассмотрение жалоб</p>
         <div class="casper-admin-tabs">
@@ -2022,7 +2026,7 @@ body {
     <span data-page="profile" onclick="showPage('profile')">
         <i class="nav-symbol" aria-hidden="true">○</i><b class="nav-label">Профиль</b>
     </span>
-    <span id="adminNav" data-page="admin" onclick="showPage('admin')" style="display:none">
+    <span id="adminNav" data-page="admin" onclick="showPage('admin')" hidden style="display:none">
         <i class="nav-symbol" aria-hidden="true">⚙</i><b class="nav-label">Админка</b>
     </span>
     <button class="sidebar-logout" type="button" onclick="logout()">↪ Выйти из аккаунта</button>
@@ -2182,6 +2186,7 @@ let casperIsAdmin = false;
 let pendingReportMessageId = null;
 let pendingReportedUserId = null;
 let notificationChannel = null;
+let pageNavigationRequest = 0;
 
 
 /* ВХОД И РЕГИСТРАЦИЯ */
@@ -2295,7 +2300,21 @@ async function logout() {
         return;
     }
 
+    if (notificationChannel) {
+        await db.removeChannel(notificationChannel);
+        notificationChannel = null;
+    }
+
     user = null;
+    casperIsAdmin = false;
+    const adminNav = document.getElementById("adminNav");
+    const adminPage = document.getElementById("adminPage");
+    if (adminNav) { adminNav.hidden = true; adminNav.style.display = "none"; }
+    if (adminPage) {
+        adminPage.hidden = true;
+        adminPage.classList.remove("active");
+        adminPage.style.display = "";
+    }
     localStorage.removeItem("casperUser");
 
     document.getElementById("app").style.display = "none";
@@ -3100,7 +3119,53 @@ function updateInterface() {
 /* ПЕРЕКЛЮЧЕНИЕ СТРАНИЦ */
 
 
-function showPage(page) {
+async function showPage(page) {
+    const requestId = ++pageNavigationRequest;
+
+    // Админка никогда не открывается только по локальному флагу.
+    // Перед каждым входом подтверждаем права непосредственно в Supabase.
+    if (page === "admin") {
+        const nav = document.getElementById("adminNav");
+        const adminPage = document.getElementById("adminPage");
+        if (!user?.id) {
+            casperIsAdmin = false;
+            if (nav) nav.hidden = true;
+            if (adminPage) adminPage.hidden = true;
+            page = "home";
+        } else {
+            try {
+                const { data, error } = await db.rpc("casper_is_admin");
+                if (requestId !== pageNavigationRequest) return;
+                if (error) throw error;
+                casperIsAdmin = data === true;
+                if (nav) {
+                    nav.hidden = !casperIsAdmin;
+                    nav.style.display = casperIsAdmin ? "flex" : "none";
+                }
+                if (adminPage) adminPage.hidden = !casperIsAdmin;
+                if (!casperIsAdmin) {
+                    alert("У тебя нет доступа к панели администратора.");
+                    page = "home";
+                }
+            } catch (error) {
+                if (requestId !== pageNavigationRequest) return;
+                console.warn("Проверка доступа к админке не пройдена:", error.message);
+                casperIsAdmin = false;
+                if (nav) { nav.hidden = true; nav.style.display = "none"; }
+                if (adminPage) adminPage.hidden = true;
+                alert("Не удалось подтвердить права администратора. Доступ закрыт.");
+                page = "home";
+            }
+        }
+    }
+
+    if (requestId !== pageNavigationRequest) return;
+    if (page !== "admin" && document.getElementById("adminPage")) {
+        // Не скрываем секцию атрибутом hidden для администратора: обычная
+        // навигация управляет её отображением через .page.active.
+        document.getElementById("adminPage").hidden = !casperIsAdmin;
+    }
+
     document.body.classList.remove("chat-open");
 
     document.querySelectorAll(".page").forEach(section => {
@@ -3109,29 +3174,23 @@ function showPage(page) {
     });
 
     const targetPage = document.getElementById(page + "Page");
-
-    if (targetPage) {
+    if (targetPage && !(page === "admin" && (!casperIsAdmin || targetPage.hidden))) {
         targetPage.classList.add("active");
         targetPage.style.display = "block";
     }
 
-    // The profile destination is already active in the main navigation;
-    // hide the duplicate quick-link in the header while viewing that page.
     const headerProfileButton = document.getElementById("headerProfile");
     if (headerProfileButton) headerProfileButton.hidden = page === "profile";
 
     document.querySelectorAll("nav span").forEach(item => {
-        item.classList.toggle(
-            "active", item.dataset.page === page
-        );
+        item.classList.toggle("active", item.dataset.page === page);
     });
 
     if (page === "myOrders") renderMyOrders();
     if (page === "responses") renderResponses();
     if (page === "chats") renderChats();
-    if (page === "admin" && casperIsAdmin) loadAdminDashboard();
+    if (page === "admin" && casperIsAdmin) await loadAdminDashboard();
 }
-
 
 
 /* ЗАКАЗЫ */
@@ -5679,24 +5738,37 @@ function closeChat() {
 
 // ===== АДМИН-ПАНЕЛЬ, ЖАЛОБЫ И УВЕДОМЛЕНИЯ CASPER =====
 async function initializeCasperAdminAndNotifications() {
+    const nav = document.getElementById("adminNav");
+    const adminPage = document.getElementById("adminPage");
+    casperIsAdmin = false;
+    if (nav) { nav.hidden = true; nav.style.display = "none"; }
+    if (adminPage) adminPage.hidden = true;
     if (!user?.id) return;
+
     try {
         const { data, error } = await db.rpc("casper_is_admin");
         if (error) throw error;
         casperIsAdmin = data === true;
-        const nav = document.getElementById("adminNav");
-        if (nav) nav.style.display = casperIsAdmin ? "flex" : "none";
+        if (nav) {
+            nav.hidden = !casperIsAdmin;
+            nav.style.display = casperIsAdmin ? "flex" : "none";
+        }
+        if (adminPage) adminPage.hidden = !casperIsAdmin;
         if (casperIsAdmin) await loadAdminDashboard();
     } catch (e) {
         console.warn("Не удалось проверить права администратора:", e.message);
         casperIsAdmin = false;
-        const nav = document.getElementById("adminNav");
-        if (nav) nav.style.display = "none";
+        if (nav) { nav.hidden = true; nav.style.display = "none"; }
+        if (adminPage) adminPage.hidden = true;
     }
+
     await loadCasperNotifications();
-    if (notificationChannel) db.removeChannel(notificationChannel);
+    if (notificationChannel) await db.removeChannel(notificationChannel);
     notificationChannel = db.channel("casper-notifications-" + user.id)
-        .on("postgres_changes", { event: "INSERT", schema: "public", table: "casper_notifications", filter: "user_id=eq." + user.id }, payload => {
+        .on("postgres_changes", {
+            event: "INSERT", schema: "public", table: "casper_notifications",
+            filter: "user_id=eq." + user.id
+        }, payload => {
             const n = payload.new;
             if (n?.title) showCasperToast(n.title + (n.body ? ": " + n.body : ""));
             loadCasperNotifications();
@@ -5729,6 +5801,7 @@ async function loadCasperNotifications() {
     }
 }
 function showAdminTab(name, button) {
+    if (!casperIsAdmin || !user?.id) return;
     document.querySelectorAll(".casper-admin-panel").forEach(x=>x.classList.remove("active"));
     document.querySelectorAll(".casper-admin-tabs button").forEach(x=>x.classList.remove("active"));
     document.getElementById("admin-"+name)?.classList.add("active");
@@ -5739,7 +5812,7 @@ function showAdminTab(name, button) {
     if (name === "history") loadAdminHistory();
 }
 async function loadAdminDashboard() {
-    if (!casperIsAdmin) return;
+    if (!casperIsAdmin || !user?.id) return;
     const [{count: reportsCount}, {count: usersCount}, {count: unreadCount}] = await Promise.all([
         db.from("casper_moderation_reports").select("id",{count:"exact",head:true}).in("status",["pending","ai_review","admin_review"]),
         db.from("profiles").select("id",{count:"exact",head:true}),
@@ -5753,7 +5826,7 @@ async function loadAdminDashboard() {
     const note=document.createElement("p");note.className="user-email";note.textContent="Автоматическая первичная сортировка жалоб включена на уровне правил. Серьёзные ограничения применяются только вручную администратором.";host.appendChild(note);
 }
 async function loadAdminReports() {
-    if (!casperIsAdmin) return;
+    if (!casperIsAdmin || !user?.id) return;
     const host=document.getElementById("adminReports"); host.textContent="Загрузка...";
     const {data,error}=await db.from("casper_moderation_reports").select("*").order("created_at",{ascending:false}).limit(100);
     if(error){host.textContent="Ошибка: "+error.message;return;} host.innerHTML="";
@@ -5769,21 +5842,33 @@ async function loadAdminReports() {
         host.appendChild(card);
     });
 }
-async function setReportStatus(id,status){const {error}=await db.from("casper_moderation_reports").update({status,resolved_at:status==="resolved"||status==="rejected"?new Date().toISOString():null}).eq("id",id);if(error){alert(error.message);return;}loadAdminReports();loadAdminDashboard();}
+async function setReportStatus(id,status){if(!casperIsAdmin||!user?.id)return;const {error}=await db.from("casper_moderation_reports").update({status,resolved_at:status==="resolved"||status==="rejected"?new Date().toISOString():null}).eq("id",id);if(error){alert(error.message);return;}loadAdminReports();loadAdminDashboard();}
 async function loadAdminUsers(){
     if(!casperIsAdmin)return;const host=document.getElementById("adminUsers");host.textContent="Загрузка...";
-    const {data,error}=await db.rpc("casper_admin_list_users");if(error){host.textContent="Не удалось загрузить пользователей: "+error.message;return;}host.innerHTML="";
-    (data||[]).forEach(u=>{const card=document.createElement("div");card.className="casper-admin-card";const name=document.createElement("b");name.textContent=u.display_name||"Без имени";const meta=document.createElement("p");meta.textContent=(u.email||"почта скрыта")+" · "+u.user_id;const status=document.createElement("small");status.textContent=u.restriction_type?"Ограничение: "+u.restriction_type:"Ограничений нет";card.append(name,meta,status);
+    const {data,error}=await db.rpc("casper_admin_list_users_v2");if(error){host.textContent="Не удалось загрузить пользователей: "+error.message;return;}host.innerHTML="";
+    (data||[]).forEach(u=>{const card=document.createElement("div");card.className="casper-admin-card";const name=document.createElement("b");name.textContent=u.display_name||"Без имени";const meta=document.createElement("p");meta.textContent=(u.email||"почта скрыта")+" · "+u.user_id;const status=document.createElement("small");status.textContent=u.restriction_type?"Ограничение: "+u.restriction_type+(u.restriction_reason?" · "+u.restriction_reason:"")+(u.restriction_expires?" · до "+new Date(u.restriction_expires).toLocaleString("ru-RU"):" · без срока"):"Активных ограничений нет";card.append(name,meta,status);
         const warn=document.createElement("button");warn.className="casper-admin-action";warn.textContent="Предупреждение";warn.onclick=()=>applyAdminRestriction(u.user_id,"warning");
         const mute=document.createElement("button");mute.className="casper-admin-action";mute.textContent="Запрет чата";mute.onclick=()=>applyAdminRestriction(u.user_id,"chat_mute");
         const suspend=document.createElement("button");suspend.className="casper-admin-action";suspend.textContent="Ограничить переписки на 24 ч.";suspend.onclick=()=>applyAdminRestriction(u.user_id,"suspension");card.append(warn,mute,suspend);host.appendChild(card);
     });
 }
-async function applyAdminRestriction(target,type){if(!casperIsAdmin)return;const reason=prompt("Укажи причину ограничения:");if(!reason?.trim())return;const expires=type==="warning"?null:new Date(Date.now()+24*60*60*1000).toISOString();const {error}=await db.rpc("casper_admin_apply_restriction",{target_user:target,restriction:type,reason_text:reason.trim(),expiry:expires});if(error){alert("Не удалось применить ограничение: "+error.message);return;}alert("Ограничение сохранено.");loadAdminUsers();}
+async function applyAdminRestriction(target,type){if(!casperIsAdmin)return;const reason=prompt("Укажи причину ограничения:");if(!reason?.trim())return;const expires=type==="warning"?null:new Date(Date.now()+24*60*60*1000).toISOString();const {error}=await db.rpc("casper_admin_apply_restriction",{target_user:target,restriction:type,restriction_reason:reason.trim(),restriction_expires:expires});if(error){alert("Не удалось применить ограничение: "+error.message);return;}alert("Ограничение сохранено.");loadAdminUsers();}
 async function loadAdminHistory(){if(!casperIsAdmin)return;const host=document.getElementById("adminHistory");const {data,error}=await db.from("casper_moderation_actions").select("*").order("created_at",{ascending:false}).limit(100);if(error){host.textContent=error.message;return;}host.innerHTML="";(data||[]).forEach(a=>{const row=document.createElement("div");row.className="casper-admin-card";row.textContent=a.action+" · "+a.reason+" · "+new Date(a.created_at).toLocaleString("ru-RU");host.appendChild(row);});if(!data?.length)host.textContent="Действий пока нет.";}
 function openCasperReport(messageId, reportedUserId){pendingReportMessageId=messageId;pendingReportedUserId=reportedUserId;document.getElementById("casperReportReason").value="Оскорбления";document.getElementById("casperReportDetails").value="";document.getElementById("casperReportModal").style.display="flex";}
 function closeCasperReport(){document.getElementById("casperReportModal").style.display="none";pendingReportMessageId=null;pendingReportedUserId=null;}
-async function submitCasperReport(){if(!user?.id||!pendingReportMessageId)return;const reason=document.getElementById("casperReportReason").value;const details=document.getElementById("casperReportDetails").value.trim();const {error}=await db.from("casper_moderation_reports").insert({reporter_id:user.id,reported_user_id:pendingReportedUserId,message_id:pendingReportMessageId,reason,details,status:"pending"});if(error){alert("Не удалось отправить жалобу: "+error.message);return;}closeCasperReport();alert("Жалоба отправлена. Спасибо, она будет проверена.");}
+async function submitCasperReport(){
+    if(!user?.id||!pendingReportMessageId)return;
+    const reason=document.getElementById("casperReportReason").value;
+    const details=document.getElementById("casperReportDetails").value.trim();
+    const {error}=await db.rpc("casper_submit_message_report",{
+        target_message:pendingReportMessageId,
+        target_reason:reason,
+        target_details:details
+    });
+    if(error){alert("Не удалось отправить жалобу: "+error.message);return;}
+    closeCasperReport();
+    alert("Жалоба отправлена. Спасибо, она будет проверена.");
+}
 // ===== КОНЕЦ АДМИН-ПАНЕЛИ =====
 
 async function restoreSession() {
